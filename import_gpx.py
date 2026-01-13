@@ -87,14 +87,23 @@ def import_dir(path):
     for root, dirs, files in os.walk(path):
         for f in files:
             if(f[-4:] == '.gpx'):
-                import_file(os.path.join(root, f))
+                try:
+                    import_file(os.path.join(root, f))
+                except Exception as e:
+                    print(f'error: {e}')
 
 
 def import_dir_or_file(path):
     if(os.path.isdir(path)):
-        import_dir(path)
+        try:
+            import_dir(path)
+        except Exception as e:
+            print(f'error: {e}')
     elif(os.path.isfile(path)):
-        import_file(path)
+        try:
+            import_file(path)
+        except Exception as e:
+            print(f'error: {e}')
 
 
 if __name__ == '__main__':
