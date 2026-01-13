@@ -68,3 +68,13 @@ SELECT id,
     TO_CHAR(ts, 'YYYY-MM-DD') AS date,
     TO_CHAR(ts, 'HH24:MI:SS') AS time
 FROM photos;
+
+CREATE VIEW tracks_simplify_10m AS
+SELECT
+id,
+uuid,
+name,
+descript,
+type,
+ST_Simplify(track, 1e-4)
+FROM tracks_data;
