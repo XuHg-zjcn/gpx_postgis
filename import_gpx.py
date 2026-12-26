@@ -57,7 +57,8 @@ class Stats:
         for label, key in (('新插入轨迹', 'inserted'),
                            ('修复轨迹', 'repaired'),
                            ('跳过(uuid已存在)', 'skip_uuid'),
-                           ('跳过(几何已存在)', 'skip_geom')):
+                           ('跳过(几何已存在)', 'skip_geom'),
+                           ('跳过(点已完整)', 'skip_complete')):
             if self.counts[key]:
                 print(f'{label}: {self.counts[key]}')
         print(f'写入点行数: {self.counts["points"]}')
@@ -129,9 +130,14 @@ def import_track(connection, ds, path, d, fid, stats, dry_run, repair):
                 (d['track'], d['track']))
             row = cursor.fetchone()
             if row:
-                stats.counts['skip_geom'] += 1
-                print(f'  skip: 相同几何已存在 (id={row[0]})')
-                return
+                if not repair:
+                    stats.counts['skip_geom'] += 1
+                    print(f'  skip: 相同几何已存在 (id={row[0]})')
+                    return
+                # repair模式：不能直接跳过——这类无uuid轨迹的点行往往缺失
+                # （旧版bug把点全部孤儿化后TRUNCATE），继续走下面补点
+                track_id = row[0]
+                is_repair = True
 
         if dry_run:
             stats.counts['repaired' if is_repair else 'inserted'] += 1
@@ -139,6 +145,16 @@ def import_track(connection, ds, path, d, fid, stats, dry_run, repair):
             return
 
         if is_repair:
+            # 完整性检查：点行已够就整体跳过——重跑幂等且快，
+            # 只补真正缺点的轨迹（点行数 < 轨迹几何顶点数即视为不完整）
+            cursor.execute(
+                '''SELECT (SELECT count(*) FROM points_data WHERE track_id=%s)
+                         >= ST_NPoints(ST_SetSRID(ST_GeomFromWKB(%s), 4326));''',
+                (track_id, d['track']))
+            if cursor.fetchone()[0]:
+                stats.counts['skip_complete'] += 1
+                print(f'  skip: 点已完整 (id={track_id})')
+                return
             # 用文件内容刷新可变字段（uuid 不变）
             cols = [k for k in d if k != 'uuid']
             cursor.execute(
@@ -202,6 +218,16 @@ def import_track(connection, ds, path, d, fid, stats, dry_run, repair):
         cursor.close()
 
 
+def geom_total_points(g):
+    """几何总点数。注意：本机GDAL的 MultiLineString.GetPointCount() 恒返回0
+    （该版本怪癖），多部分几何必须逐段累加；几何对象本身损坏时会抛异常，
+    由调用方兜底。"""
+    if g.GetGeometryType() == ogr.wkbMultiLineString:
+        return sum(g.GetGeometryRef(i).GetPointCount()
+                   for i in range(g.GetGeometryCount()))
+    return g.GetPointCount()
+
+
 def import_file(path, connection, stats, dry_run, repair):
     print(path)
     ds = ogr.Open(path)
@@ -217,6 +243,18 @@ def import_file(path, connection, stats, dry_run, repair):
         if feat is None:
             stats.warnings.append((path, f'要素{i}无法读取，跳过'))
             continue
+        # 少于2个点的轨迹无法构成线（PostGIS会报"LineString must have
+        # at least two points"），记警告跳过而不是失败。几何对象损坏到
+        # 无法计数的，放行到库层校验（见下方错误分类）。
+        g = feat.geometry()
+        if g is not None and not g.IsEmpty():
+            try:
+                npoints = geom_total_points(g)
+            except Exception:
+                npoints = None
+            if npoints is not None and npoints < 2:
+                stats.warnings.append((path, f'要素{i}只有{npoints}个点，无法构成线，跳过'))
+                continue
         d = parse_track(feat)
         if d is None:
             continue  # 空几何
@@ -229,8 +267,14 @@ def import_file(path, connection, stats, dry_run, repair):
         except Exception as e:
             # 关键修复：回滚 aborted 事务，否则本连接后续所有语句都会失败
             connection.rollback()
-            stats.failed.append((path, f'要素{i}: {e}'))
-            print(f'  error(已回滚): {e}')
+            if 'at least two points' in str(e):
+                # 退化几何（如MultiLineString内含单点段）被PostGIS校验拒绝，
+                # 属于源数据脏而非导入逻辑错误，记警告不计失败
+                stats.warnings.append((path, f'要素{i}: 轨迹点不足(退化几何)，跳过: {e}'))
+                print(f'  warning(已回滚): {e}')
+            else:
+                stats.failed.append((path, f'要素{i}: {e}'))
+                print(f'  error(已回滚): {e}')
 
 
 def import_dir(path, connection, stats, dry_run, repair):
