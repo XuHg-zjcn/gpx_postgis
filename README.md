@@ -18,7 +18,8 @@
 程序更新，数据库结构可能改变，在`psql -d gps_routes`环境下执行`db_updates.sql`中的相应代码片段
 
 ## 现有功能
-- 导入OpenTracks、OSMTracker等记录的GPS轨迹
+- 导入OpenTracks、OSMTracker等记录的GPS轨迹；
+  兼容无gpxtpx扩展列的GPX（OSMTracker/JOSM导出，speed/acc_horiz为空）
 - 避免重复导入：有OpenTracks UUID的按UUID去重；没有的按轨迹几何(ST_Equals)去重
 - 导入时写入汇总列：ts_start/ts_end/point_start/point_end/bbox/距离/移动时间/最大速度
 - 每条轨迹独立事务，单个坏文件不再中断整个导入（旧版一个坏文件会让其后所有文件静默失败）
@@ -30,6 +31,8 @@
   点行已完整（点数≥轨迹几何顶点数）的轨迹整体跳过——重跑幂等且快，只补真正缺点的。
   无uuid文件（osmtracker/upload）在repair模式下也按几何匹配补点，不再直接跳过
 - `--dbname 库名`（或环境变量`GPX_DB`）：指定目标库，默认`gps_routes`，便于在测试库验证
+- `--exclude PATTERN`：跳过匹配的文件（fnmatch，`*`可跨`/`），可多次使用；
+  如`--exclude "*/upload/*"`跳过上传到OSM网站前用gpsbabel/JOSM处理过的派生文件
 - 结束时打印统计：新插入/修复/跳过数量与失败明细，有失败时退出码为1
 
 ### 版本历史
@@ -37,12 +40,19 @@
 
 #### 历史数据修复（2026-12）
 旧版导入的`points_data.track_id`全为0（孤儿点，无法与轨迹关联）、`tracks_data`汇总列全NULL。
-修复流程：
-1. 执行`fix_data_2026-12.sql`的阶段1、2（建索引、清空孤儿点）
+修复流程（已完成）：
+1. 执行`db_updates.sql`（原`fix_data_2026-12.sql`）的阶段1、2（建索引、清空孤儿点）
 2. `python3 import_gpx.py --repair /path-to-gpx-archive` 重建点关联与汇总列
 3. 再执行该SQL的阶段3（补外键约束）
 
+`--repair`现为增量语义：点已完整的轨迹跳过，只补缺点的，可安全重复运行。
+无gpxtpx扩展列的文件（OSMTracker/JOSM）自动改用精简点查询。
+
 ## 待实现功能
+- waypoint/route层导入（表结构草稿见`waypoint_gpxfiles_draft.sql`；
+  档案中`<rte>`为0，`<wpt>`仅101个）；kmz文件83个经核验内容与gpx完全重复，暂不处理
+- GPX文件清单入库（path+sha256，参照photos表）：`gpx_inventory.py`生成清单，
+  表结构草稿见`waypoint_gpxfiles_draft.sql`的gpxfiles
 - ~~用Python程序计算`tracks_data`表中空白字段~~（已实现：导入时写入，历史数据用--repair回填）
 - ~~导入其他程序记录的GPX轨迹~~（已支持OSMTracker等无UUID的GPX；其他APP格式待验证）
 - 记录一张照片（进行真实曝光的）的多个版本，同一版本多个路径

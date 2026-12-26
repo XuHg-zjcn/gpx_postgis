@@ -19,10 +19,12 @@
    TRUNCATE points_data 可修复历史孤儿点数据。
 6. --dry-run: 只解析、查重并报告，不写库。
 7. --dbname / 环境变量 GPX_DB: 指定目标库（默认 gps_routes），便于测试。
+8. --exclude: 跳过匹配的文件（fnmatch，可多次使用），如派生文件目录 upload/。
 """
 import sys
 import os
 import re
+import fnmatch
 import argparse
 from collections import Counter
 
@@ -31,7 +33,10 @@ from osgeo import ogr
 
 # 轨迹点查询（GDAL SQLite dialect）。track_fid 对应 tracks 图层要素的 FID。
 # time IS NOT NULL 先过滤掉会违反 points_data.time NOT NULL 约束的点。
-POINTS_SQL = '''SELECT
+# gpxtpx_TrackPointExtension 列只存在于带 Garmin/OpenTracks 扩展的文件；
+# OSMTracker/JOSM 导出没有该列，直接引用会报 sqlite "no such column"，
+# 故用 track_points_has_ext() 探测后二选一（无扩展时 speed/acc_horiz 为 NULL）。
+POINTS_SQL_EXT = '''SELECT
     geometry AS point,
     time,
     ele,
@@ -41,6 +46,27 @@ POINTS_SQL = '''SELECT
     CAST(SUBSTR(gpxtpx_TrackPointExtension, INSTR(gpxtpx_TrackPointExtension, "<opentracks:accuracy_horizontal>")+32) AS REAL) AS acc_horiz
     FROM track_points
     WHERE track_fid={fid} AND time IS NOT NULL;'''
+
+POINTS_SQL_BARE = '''SELECT
+    geometry AS point,
+    time,
+    ele,
+    track_seg_id,
+    track_seg_point_id
+    FROM track_points
+    WHERE track_fid={fid} AND time IS NOT NULL;'''
+
+
+def track_points_has_ext(ds):
+    """探测 track_points 虚拟表是否含 gpxtpx 扩展列（以实际虚拟表为准，
+    而非图层定义——后者可能声明了源文件里并不存在的字段）。"""
+    probe = ds.ExecuteSQL('SELECT * FROM track_points LIMIT 0;', dialect='SQLITE')
+    if probe is None:
+        return False
+    defn = probe.GetLayerDefn()
+    names = {defn.GetFieldDefn(i).name for i in range(defn.GetFieldCount())}
+    ds.ReleaseResultSet(probe)
+    return 'gpxtpx_TrackPointExtension' in names
 
 
 class Stats:
@@ -58,7 +84,8 @@ class Stats:
                            ('修复轨迹', 'repaired'),
                            ('跳过(uuid已存在)', 'skip_uuid'),
                            ('跳过(几何已存在)', 'skip_geom'),
-                           ('跳过(点已完整)', 'skip_complete')):
+                           ('跳过(点已完整)', 'skip_complete'),
+                           ('跳过(排除规则)', 'excluded')):
             if self.counts[key]:
                 print(f'{label}: {self.counts[key]}')
         print(f'写入点行数: {self.counts["points"]}')
@@ -172,8 +199,11 @@ def import_track(connection, ds, path, d, fid, stats, dry_run, repair):
             track_id = cursor.fetchone()[0]
             stats.counts['inserted'] += 1
 
-        # 解析轨迹点，track_id 用上面真正的轨迹 id（旧版bug：误用要素索引）
-        result = ds.ExecuteSQL(POINTS_SQL.format(fid=fid), dialect='SQLITE')
+        # 解析轨迹点，track_id 用上面真正的轨迹 id（旧版bug：误用要素索引）。
+        # 无 gpxtpx 扩展列的文件（OSMTracker/JOSM）用精简查询。
+        has_ext = track_points_has_ext(ds)
+        sql = POINTS_SQL_EXT if has_ext else POINTS_SQL_BARE
+        result = ds.ExecuteSQL(sql.format(fid=fid), dialect='SQLITE')
         rows = []
         if result is not None:
             f = result.GetNextFeature()
@@ -184,7 +214,8 @@ def import_track(connection, ds, path, d, fid, stats, dry_run, repair):
                 else:
                     rows.append((f.geometry().ExportToWkb(), track_id, t,
                                  f['ele'], f['track_seg_id'], f['track_seg_point_id'],
-                                 f['speed'], f['acc_horiz']))
+                                 f['speed'] if has_ext else None,
+                                 f['acc_horiz'] if has_ext else None))
                 f = result.GetNextFeature()
             ds.ReleaseResultSet(result)
 
@@ -277,15 +308,24 @@ def import_file(path, connection, stats, dry_run, repair):
                 print(f'  error(已回滚): {e}')
 
 
-def import_dir(path, connection, stats, dry_run, repair):
+def is_excluded(path, excludes):
+    """--exclude 的 fnmatch 模式匹配（* 可跨越 / ）。"""
+    return any(fnmatch.fnmatch(path, pat) for pat in excludes)
+
+
+def import_dir(path, connection, stats, dry_run, repair, excludes=()):
     for root, dirs, files in os.walk(path):
         for f in sorted(files):
             if f.lower().endswith('.gpx'):
+                p = os.path.join(root, f)
+                if is_excluded(p, excludes):
+                    stats.counts['excluded'] += 1
+                    continue
                 try:
-                    import_file(os.path.join(root, f), connection, stats, dry_run, repair)
+                    import_file(p, connection, stats, dry_run, repair)
                 except Exception as e:
                     connection.rollback()
-                    stats.failed.append((os.path.join(root, f), str(e)))
+                    stats.failed.append((p, str(e)))
                     print(f'error: {e}')
 
 
@@ -297,16 +337,21 @@ if __name__ == '__main__':
     parser.add_argument('--dry-run', action='store_true',
                         help='只解析、查重并报告，不写库')
     parser.add_argument('--repair', action='store_true',
-                        help='uuid已存在的轨迹改为刷新其点与汇总列而非跳过'
-                             '（修复历史数据前请先 TRUNCATE points_data）')
+                        help='已存在的轨迹（uuid或几何匹配）补导缺失的点与汇总列；'
+                             '点已完整的轨迹跳过，可安全重复运行')
+    parser.add_argument('--exclude', action='append', default=[], metavar='PATTERN',
+                        help='跳过匹配的文件（fnmatch，*可跨/），可多次使用；'
+                             '如 --exclude "*/upload/*"')
     args = parser.parse_args()
 
     connection = psycopg2.connect(f'dbname={args.dbname}')
     stats = Stats()
     for p in args.paths:
         if os.path.isdir(p):
-            import_dir(p, connection, stats, args.dry_run, args.repair)
+            import_dir(p, connection, stats, args.dry_run, args.repair, args.exclude)
         elif os.path.isfile(p):
+            if is_excluded(p, args.exclude):
+                continue
             try:
                 import_file(p, connection, stats, args.dry_run, args.repair)
             except Exception as e:
