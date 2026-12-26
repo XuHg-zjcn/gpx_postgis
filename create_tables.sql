@@ -1,6 +1,9 @@
 /*
  * Copyright (C) 2025-2026  Xu Ruijun
  * SPDX-License-Identifier: MIT
+ *
+ * 用于创建数据表，供新用户使用
+ * 数据库结构变化需要在此处做修改
  */
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE TABLE points_data (
@@ -80,3 +83,9 @@ descript,
 type,
 ST_Simplify(track, 1e-4)
 FROM tracks_data;
+
+
+/* 创建索引 */
+CREATE INDEX points_data_track_id_idx ON points_data(track_id);
+CREATE INDEX tracks_data_bbox_gist ON tracks_data USING gist (bbox);
+CREATE INDEX tracks_data_track_gist ON tracks_data USING gist (track);
