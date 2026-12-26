@@ -1,4 +1,8 @@
 /*
+ * Copyright (C) 2026  Xu Ruijun
+ * SPDX-License-Identifier: MIT
+ */
+/*
  * example.sql — 查询模板集
  *
  * 注意各查询所属数据库（不能混在同一个 psql 会话里跑）：

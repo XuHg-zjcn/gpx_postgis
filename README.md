@@ -50,5 +50,5 @@ ogrinfo -ro -al input.gpx #查看GDAL解析的GPX文件字段
 ```
 
 ## 版权和许可证
-Copyright (C) 2025  Xu Ruijun  
+Copyright (C) 2025-2026  Xu Ruijun  
 SPDX-License-Identifier: MIT  
