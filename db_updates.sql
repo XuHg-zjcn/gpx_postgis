@@ -9,7 +9,7 @@
 -- ==============================================================
 -- ==============================================================
 
-/* v0.1.0 -> 0.1.x
+/* v0.1.0 -> 0.1.1
  * gps_routes 库历史数据修复脚本（2026-12）
  * 以 xrj 身份执行：psql -d gps_routes -f fix_data_2026-12.sql
  *
@@ -33,6 +33,7 @@
 CREATE INDEX IF NOT EXISTS points_data_track_id_idx ON points_data(track_id);
 CREATE INDEX IF NOT EXISTS tracks_data_bbox_gist ON tracks_data USING gist (bbox);
 CREATE INDEX IF NOT EXISTS tracks_data_track_gist ON tracks_data USING gist (track);
+CREATE INDEX IF NOT EXISTS photos_posit_gist ON photos USING gist (posit);
 
 -- ========== 阶段2：清空孤儿点 ==========
 -- 现存 points_data 全部行 track_id=0，不属于任何轨迹（旧版bug产物），

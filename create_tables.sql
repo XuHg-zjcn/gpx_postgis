@@ -4,23 +4,9 @@
  *
  * 用于创建数据表，供新用户使用
  * 数据库结构变化需要在此处做修改
+ * 版本v0.1.1
  */
 CREATE EXTENSION IF NOT EXISTS postgis;
-CREATE TABLE points_data (
-    id SERIAL PRIMARY KEY,
-    track_id INTEGER,                       --- 相关的轨迹id
-    track_seg_id INTEGER,                   --- track的片段序号
-    track_seg_point_id INTEGER,             --- track的片段中的节点序号
-    point GEOMETRY(Point, 4326) NOT NULL,   --- GEOMETRY对象 点
-    time TIMESTAMP WITH TIME ZONE NOT NULL, --- 时间
-    ele FLOAT,                              --- 海拔(m)
-    speed FLOAT,                            --- 速度(m/s)
-    course FLOAT,                           --- 航向
-    acc_horiz FLOAT,                        --- 水平精度(m)
-    acc_vert FLOAT,                         --- 垂直精度(m)
-    FOREIGN KEY (track_id) REFERENCES tracks_data(id)
-);
-
 CREATE TABLE tracks_data (
     id SERIAL PRIMARY KEY,
     uuid UUID UNIQUE,                      --- OpenTracks UUID
@@ -36,6 +22,21 @@ CREATE TABLE tracks_data (
     time_moving FLOAT,                     --- 移动时间
     distance FLOAT,                        --- 距离
     speed_max FLOAT                        --- 最大速度
+);
+
+CREATE TABLE points_data (
+    id SERIAL PRIMARY KEY,
+    track_id INTEGER,                       --- 相关的轨迹id
+    track_seg_id INTEGER,                   --- track的片段序号
+    track_seg_point_id INTEGER,             --- track的片段中的节点序号
+    point GEOMETRY(Point, 4326) NOT NULL,   --- GEOMETRY对象 点
+    time TIMESTAMP WITH TIME ZONE NOT NULL, --- 时间
+    ele FLOAT,                              --- 海拔(m)
+    speed FLOAT,                            --- 速度(m/s)
+    course FLOAT,                           --- 航向
+    acc_horiz FLOAT,                        --- 水平精度(m)
+    acc_vert FLOAT,                         --- 垂直精度(m)
+    FOREIGN KEY (track_id) REFERENCES tracks_data(id)
 );
 
 CREATE TABLE photos (
@@ -89,3 +90,4 @@ FROM tracks_data;
 CREATE INDEX points_data_track_id_idx ON points_data(track_id);
 CREATE INDEX tracks_data_bbox_gist ON tracks_data USING gist (bbox);
 CREATE INDEX tracks_data_track_gist ON tracks_data USING gist (track);
+CREATE INDEX photos_posit_gist ON photos USING gist (posit);
