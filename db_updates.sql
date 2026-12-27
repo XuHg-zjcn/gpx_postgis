@@ -47,3 +47,45 @@ TRUNCATE points_data;
 ALTER TABLE points_data
     ADD CONSTRAINT points_data_track_id_fkey
     FOREIGN KEY (track_id) REFERENCES tracks_data(id);
+
+
+-- ==============================================================
+-- ==============================================================
+
+/* v0.1.1 -> 0.2.0
+ * 引入文件索引框架，photos 由直接存 path/sha256 改为引用
+ * file_contents(content_id) + file_paths(path_id)。
+ *
+ * !! 本次升级与前几次不同——由 db_updates.py 全自动完成，请勿手工执行 !!
+ * 原因：迁移需要 ① 自动探测磁盘分区及 UUID，② 逐个读取照片文件确认
+ * size 并重算 SHA256 核对，这些纯 SQL 无法完成。不要从本文件挑片段执行。
+ *
+ * 以 xrj（photos 表属主）身份运行，幂等、失败可断点续跑、可先预览：
+ *
+ *     python3 db_updates.py --dry-run   # 仅预览：探测分区 + 检查文件可读性
+ *     python3 db_updates.py             # 正式迁移
+ *
+ * db_updates.py 自动执行 8 个阶段：
+ *   1. 建 volume / file_contents / file_paths 表；photos 加 content_id/path_id 列
+ *   2. 注册分区（mount_point 不跨机同步；UUID 用于跨机识别同一文件系统）
+ *   3. 填充 file_contents：读照片文件取 size、重算 SHA256 核对；
+ *      读不到或 SHA256 不符的文件 size 置 NULL（sha256 身份保留）
+ *   4. 填充 file_paths：按最长挂载点前缀拆出相对后缀
+ *   5. 回填 photos.content_id / path_id
+ *   6. 核对：所有照片都有 content_id/path_id 后才允许删列
+ *   7. 重建 qgis_importphotos 视图；删除 photos.path / sha256 列
+ *   8. schema_migrations 记录版本
+ *
+ * 新表结构速览（完整建表脚本见 create_tables.sql，迁移实现见 db_updates.py）：
+ *   volume        分区注册表：uuid、mount_point(不带尾斜杠)、reg_time
+ *   file_contents 文件内容注册表：sha256(UNIQUE，原始摘要)、size(未知为NULL)、reg_time
+ *   file_paths    文件路径表：content_id(FK CASCADE)、volume_id(FK)、path(相对后缀)、
+ *                 UNIQUE(volume_id, path)、check_count、last_check_time
+ *   完整路径 = volume.mount_point || '/' || file_paths.path
+ *
+ * photos 新结构：path/sha256 两列被删除，改为
+ *   content_id INTEGER REFERENCES file_contents(id) ON DELETE NO ACTION
+ *   path_id    INTEGER REFERENCES file_paths(id)    ON DELETE SET NULL
+ * 注意：迁移后 import_photo.py 依赖的 photos.path/sha256 已不存在，
+ *       该脚本待后续适配文件索引框架后再修复。
+ */
