@@ -22,9 +22,9 @@ db_updates.py — gps_routes 数据库全自动升级脚本。
     全部核对通过后才删除 photos.path / sha256 两列（数据已安全转入新表）。
 
 注意:
-    须以数据库属主 / photos 表属主（如 xrj）身份运行。
-    agent 只读账号对 photos 无 ALTER/UPDATE 权限，无法完成本迁移；
-    但 agent 可以运行 --dry-run 做只读预览。
+    本迁移会修改 photos 表结构（新增列、删除列），
+    须以拥有 photos 表 ALTER 权限的数据库用户身份运行。
+    --dry-run 仅做只读预览（探测分区、检查照片文件可读性），不修改数据库。
 """
 import argparse
 import hashlib
